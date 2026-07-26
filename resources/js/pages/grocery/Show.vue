@@ -150,12 +150,23 @@ const allEntries = computed<ListEntry[]>(() => [
 type AisleGroup = { label: string; entries: ListEntry[] };
 
 /**
+ * Anything ticked off at home is already in the cupboard, so it plays no part
+ * in the walking route. It gets parked in its own group at the very bottom —
+ * still tickable, in case you were wrong about having it.
+ */
+const alreadyAtHomeEntries = computed<ListEntry[]>(() =>
+    allEntries.value.filter((entry) => entryPhase(entry) === 'home'),
+);
+
+/**
  * The list regrouped into supermarket departments, in walking order. Anything
  * the classifier never got to is kept in a trailing group so no line can
  * silently disappear off the list.
  */
 const aisleGroups = computed<AisleGroup[]>(() => {
-    const entries = allEntries.value;
+    const entries = allEntries.value.filter(
+        (entry) => entryPhase(entry) !== 'home',
+    );
 
     const groups: AisleGroup[] = props.storeAisles
         .map((aisle) => ({
@@ -625,6 +636,63 @@ defineOptions({
                                     <Trash2 class="size-4" />
                                 </button>
                             </div>
+                        </li>
+                    </ul>
+                </section>
+
+                <p
+                    v-if="aisleGroups.length === 0"
+                    class="rounded-3xl bg-block-pink p-5 text-center text-sm leading-relaxed text-ink"
+                >
+                    Je hebt alles al in huis — niks meer te halen.
+                </p>
+
+                <section
+                    v-if="alreadyAtHomeEntries.length > 0"
+                    class="rounded-3xl bg-block-sky/40 p-5 md:p-6"
+                >
+                    <div class="mb-4 flex items-baseline justify-between gap-3">
+                        <div class="min-w-0">
+                            <p
+                                class="text-[11px] font-semibold tracking-[0.2em] text-ink-faint uppercase"
+                            >
+                                Hoef je niet te halen
+                            </p>
+                            <h2
+                                class="font-display flex items-center gap-2 text-xl leading-tight"
+                            >
+                                <Home class="size-5" /> Al thuis
+                            </h2>
+                        </div>
+                        <span
+                            class="shrink-0 text-[11px] font-semibold tracking-[0.18em] text-ink-faint uppercase"
+                        >
+                            {{ alreadyAtHomeEntries.length }}
+                        </span>
+                    </div>
+
+                    <ul class="flex flex-col gap-1.5">
+                        <li
+                            v-for="entry in alreadyAtHomeEntries"
+                            :key="entry.key"
+                        >
+                            <button
+                                type="button"
+                                class="flex w-full items-center gap-3 rounded-xl border border-transparent bg-cream/60 px-3 py-2.5 text-left text-sm text-ink/60 transition hover:bg-cream active:scale-[0.99]"
+                                @click="toggleEntry(entry)"
+                            >
+                                <span
+                                    class="grid size-6 shrink-0 place-items-center rounded-full border-2 border-ink/40 bg-ink/40 text-cream"
+                                >
+                                    <Check class="size-3.5" />
+                                </span>
+                                <span class="flex-1 leading-snug line-through">
+                                    {{ entry.name }}
+                                </span>
+                                <span class="shrink-0 tabular-nums">
+                                    {{ entry.amount }}
+                                </span>
+                            </button>
                         </li>
                     </ul>
                 </section>
