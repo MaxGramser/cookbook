@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, Link, router } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import {
     ArrowLeft,
     ArrowRight,
@@ -7,8 +7,13 @@ import {
     Check,
     ChefHat,
     Home,
+    LoaderCircle,
+    Plus,
     ShoppingBasket,
+    Sparkles,
+    Store,
     Trash2,
+    UtensilsCrossed,
 } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import GrocerySessionController from '@/actions/App/Http/Controllers/GrocerySessionController';
@@ -16,16 +21,44 @@ import { groupBySection } from '@/lib/sections';
 import { formatQuantity } from '@/lib/units';
 import { index as recipesIndex, show as showRecipe } from '@/routes/recipes';
 import { show as showShortlist } from '@/routes/shortlists';
-import type { GrocerySessionDetail, RecipeIngredient } from '@/types/recipes';
+import type {
+    GrocerySessionDetail,
+    RecipeIngredient,
+    StoreAisle,
+} from '@/types/recipes';
 
 const props = defineProps<{
     session: GrocerySessionDetail;
+    storeAisles: StoreAisle[];
 }>();
 
 type CheckPhase = 'home' | 'shopping';
 
+/**
+ * A single tickable line on the list — either an ingredient from one of the
+ * recipes, or a one-off extra. Normalising both into one shape lets the
+ * recipe view and the store-route view share the same behaviour.
+ */
+type ListEntry = {
+    key: string;
+    kind: 'ingredient' | 'extra';
+    id: number;
+    name: string;
+    amount: string;
+    aisle: string | null;
+    recipeTitle: string | null;
+};
+
 const checkedIngredients = ref<Map<number, CheckPhase>>(
     new Map(props.session.checks.map((c) => [c.id, c.phase])),
+);
+
+const checkedItems = ref<Map<number, CheckPhase>>(
+    new Map(
+        props.session.items
+            .filter((item) => item.checked)
+            .map((item) => [item.id, item.phase ?? props.session.phase]),
+    ),
 );
 
 const phase = computed<CheckPhase>(() => props.session.phase);
@@ -34,6 +67,26 @@ const isShopping = computed<boolean>(() => phase.value === 'shopping');
 const isShortlist = computed<boolean>(
     () => props.session.subject_type === 'shortlist',
 );
+
+const isSortedByAisle = computed<boolean>(
+    () => props.session.is_sorted_by_aisle,
+);
+
+type ViewMode = 'recipe' | 'aisle';
+
+/**
+ * The store route is what you want once you are actually walking around, so
+ * that view leads as soon as the list has been sorted.
+ */
+const viewMode = ref<ViewMode>(
+    isShopping.value && isSortedByAisle.value ? 'aisle' : 'recipe',
+);
+
+const showsAisleView = computed<boolean>(
+    () => viewMode.value === 'aisle' && isSortedByAisle.value,
+);
+
+const isSorting = ref<boolean>(false);
 
 type RecipeBlock = {
     recipe: GrocerySessionDetail['recipes'][number];
@@ -47,23 +100,94 @@ const recipeBlocks = computed<RecipeBlock[]>(() =>
     })),
 );
 
-const totalCount = computed<number>(() =>
-    props.session.recipes.reduce((acc, r) => acc + r.ingredients.length, 0),
+function ingredientAmount(ingredient: RecipeIngredient): string {
+    return (
+        formatQuantity(ingredient.quantity, ingredient.unit) ||
+        ingredient.raw_text ||
+        ''
+    );
+}
+
+function ingredientEntry(
+    ingredient: RecipeIngredient,
+    recipeTitle: string | null,
+): ListEntry {
+    return {
+        key: `ingredient-${ingredient.id}`,
+        kind: 'ingredient',
+        id: ingredient.id,
+        name: ingredient.name,
+        amount: ingredientAmount(ingredient),
+        aisle: ingredient.store_aisle,
+        recipeTitle,
+    };
+}
+
+const extraEntries = computed<ListEntry[]>(() =>
+    props.session.items.map((item) => ({
+        key: `extra-${item.id}`,
+        kind: 'extra',
+        id: item.id,
+        name: item.name,
+        amount: item.quantity_text ?? '',
+        aisle: item.store_aisle,
+        recipeTitle: null,
+    })),
 );
-const checkedCount = computed<number>(() => checkedIngredients.value.size);
+
+const allEntries = computed<ListEntry[]>(() => [
+    ...props.session.recipes.flatMap((recipe) =>
+        recipe.ingredients.map((ingredient) =>
+            ingredientEntry(
+                ingredient,
+                isShortlist.value ? recipe.title : null,
+            ),
+        ),
+    ),
+    ...extraEntries.value,
+]);
+
+type AisleGroup = { label: string; entries: ListEntry[] };
+
+/**
+ * The list regrouped into supermarket departments, in walking order. Anything
+ * the classifier never got to is kept in a trailing group so no line can
+ * silently disappear off the list.
+ */
+const aisleGroups = computed<AisleGroup[]>(() => {
+    const entries = allEntries.value;
+
+    const groups: AisleGroup[] = props.storeAisles
+        .map((aisle) => ({
+            label: aisle.label,
+            entries: entries.filter((entry) => entry.aisle === aisle.slug),
+        }))
+        .filter((group) => group.entries.length > 0);
+
+    const unsorted = entries.filter((entry) => entry.aisle === null);
+
+    if (unsorted.length > 0) {
+        groups.push({ label: 'Nog niet ingedeeld', entries: unsorted });
+    }
+
+    return groups;
+});
+
+const totalCount = computed<number>(
+    () =>
+        props.session.recipes.reduce(
+            (acc, r) => acc + r.ingredients.length,
+            0,
+        ) + props.session.items.length,
+);
+const checkedCount = computed<number>(
+    () => checkedIngredients.value.size + checkedItems.value.size,
+);
 const remainingCount = computed<number>(
     () => totalCount.value - checkedCount.value,
 );
 
-const homePct = computed<number>(() => {
-    if (totalCount.value === 0) {
-        return 0;
-    }
-
-    return Math.round((checkedCount.value / totalCount.value) * 100);
-});
-
-const shoppingPct = computed<number>(() => {
+const progressPct = computed<number>(() => {
     if (totalCount.value === 0) {
         return 0;
     }
@@ -77,39 +201,94 @@ const backHref = computed<string>(() =>
         : showRecipe(props.session.subject.id).url,
 );
 
-function isChecked(ingredient: RecipeIngredient): boolean {
-    return checkedIngredients.value.has(ingredient.id);
+function entryPhase(entry: ListEntry): CheckPhase | null {
+    const map =
+        entry.kind === 'extra' ? checkedItems.value : checkedIngredients.value;
+
+    return map.get(entry.id) ?? null;
 }
 
-function checkPhase(ingredient: RecipeIngredient): CheckPhase | null {
-    return checkedIngredients.value.get(ingredient.id) ?? null;
+function isEntryChecked(entry: ListEntry): boolean {
+    return entryPhase(entry) !== null;
 }
 
-function toggleIngredient(ingredient: RecipeIngredient): void {
-    const next = !isChecked(ingredient);
+function checkedInGroup(entries: ListEntry[]): number {
+    return entries.filter((entry) => isEntryChecked(entry)).length;
+}
+
+function toggleEntry(entry: ListEntry): void {
+    const next = !isEntryChecked(entry);
+    const map = entry.kind === 'extra' ? checkedItems : checkedIngredients;
 
     if (next) {
-        checkedIngredients.value.set(ingredient.id, phase.value);
+        map.value.set(entry.id, phase.value);
     } else {
-        checkedIngredients.value.delete(ingredient.id);
+        map.value.delete(entry.id);
     }
 
-    checkedIngredients.value = new Map(checkedIngredients.value);
+    map.value = new Map(map.value);
+
+    const url =
+        entry.kind === 'extra'
+            ? GrocerySessionController.toggleItem.url({
+                  session: props.session.id,
+                  item: entry.id,
+              })
+            : GrocerySessionController.toggleIngredient.url({
+                  session: props.session.id,
+                  ingredient: entry.id,
+              });
 
     router.post(
-        GrocerySessionController.toggleIngredient.url({
-            session: props.session.id,
-            ingredient: ingredient.id,
-        }),
+        url,
         { checked: next },
         { preserveScroll: true, preserveState: true, only: [] },
     );
+}
+
+function toggleIngredient(ingredient: RecipeIngredient): void {
+    toggleEntry(ingredientEntry(ingredient, null));
 }
 
 function blockCheckedCount(block: RecipeBlock): number {
     return block.recipe.ingredients.filter((i) =>
         checkedIngredients.value.has(i.id),
     ).length;
+}
+
+const extrasForm = useForm({ name: '', quantity_text: '' });
+
+function addExtra(): void {
+    if (extrasForm.name.trim() === '') {
+        return;
+    }
+
+    extrasForm.post(GrocerySessionController.storeItem.url(props.session.id), {
+        preserveScroll: true,
+        onSuccess: () => extrasForm.reset(),
+    });
+}
+
+function removeExtra(entry: ListEntry): void {
+    router.delete(
+        GrocerySessionController.destroyItem.url({
+            session: props.session.id,
+            item: entry.id,
+        }),
+        { preserveScroll: true },
+    );
+}
+
+function sortByAisle(): void {
+    router.post(
+        GrocerySessionController.sort.url(props.session.id),
+        {},
+        {
+            preserveScroll: true,
+            onStart: () => (isSorting.value = true),
+            onFinish: () => (isSorting.value = false),
+        },
+    );
 }
 
 function advanceToShopping(): void {
@@ -228,7 +407,7 @@ defineOptions({
                     >
                         <div
                             class="h-full rounded-full bg-ink transition-all duration-300"
-                            :style="{ width: `${homePct}%` }"
+                            :style="{ width: `${progressPct}%` }"
                         ></div>
                     </div>
                     <span
@@ -269,7 +448,7 @@ defineOptions({
                     >
                         <div
                             class="h-full rounded-full bg-ink transition-all duration-300"
-                            :style="{ width: `${shoppingPct}%` }"
+                            :style="{ width: `${progressPct}%` }"
                         ></div>
                     </div>
                     <span
@@ -280,7 +459,178 @@ defineOptions({
                 </div>
             </section>
 
-            <div class="mt-5 flex flex-col gap-5">
+            <section
+                v-if="totalCount > 0"
+                class="mt-4 flex flex-wrap items-center gap-2 rounded-2xl bg-cream-soft px-3 py-2.5"
+            >
+                <template v-if="isSortedByAisle">
+                    <span
+                        class="mr-auto inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.18em] text-ink-faint uppercase"
+                    >
+                        <Store class="size-3.5" /> Weergave
+                    </span>
+                    <div
+                        class="flex items-center gap-1 rounded-full bg-cream p-1"
+                    >
+                        <button
+                            type="button"
+                            :class="[
+                                'rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                                showsAisleView
+                                    ? 'bg-ink text-cream'
+                                    : 'text-ink-soft hover:text-ink',
+                            ]"
+                            @click="viewMode = 'aisle'"
+                        >
+                            Winkelvolgorde
+                        </button>
+                        <button
+                            type="button"
+                            :class="[
+                                'rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                                !showsAisleView
+                                    ? 'bg-ink text-cream'
+                                    : 'text-ink-soft hover:text-ink',
+                            ]"
+                            @click="viewMode = 'recipe'"
+                        >
+                            {{ isShortlist ? 'Per gerecht' : 'Per recept' }}
+                        </button>
+                    </div>
+                </template>
+                <template v-else>
+                    <span
+                        class="mr-auto max-w-[18rem] text-xs leading-relaxed text-ink-soft"
+                    >
+                        Zet de lijst op winkelvolgorde, dan loop je de winkel in
+                        één ronde door.
+                    </span>
+                    <button
+                        type="button"
+                        :disabled="isSorting"
+                        class="inline-flex items-center gap-1.5 rounded-full bg-ink px-3.5 py-2 text-xs font-semibold text-cream transition hover:bg-[#3A2C24] active:scale-[0.98] disabled:opacity-50"
+                        @click="sortByAisle"
+                    >
+                        <LoaderCircle
+                            v-if="isSorting"
+                            class="size-3.5 animate-spin"
+                        />
+                        <Sparkles v-else class="size-3.5" />
+                        {{
+                            isSorting
+                                ? 'Sorteren…'
+                                : 'Sorteer op winkelvolgorde'
+                        }}
+                    </button>
+                </template>
+            </section>
+
+            <div v-if="showsAisleView" class="mt-5 flex flex-col gap-5">
+                <section
+                    v-for="group in aisleGroups"
+                    :key="group.label"
+                    class="rounded-3xl bg-cream-soft p-5 md:p-6"
+                >
+                    <div class="mb-4 flex items-baseline justify-between gap-3">
+                        <div class="min-w-0">
+                            <p
+                                class="text-[11px] font-semibold tracking-[0.2em] text-ink-faint uppercase"
+                            >
+                                Afdeling
+                            </p>
+                            <h2 class="font-display text-xl leading-tight">
+                                {{ group.label }}
+                            </h2>
+                        </div>
+                        <span
+                            class="shrink-0 text-[11px] font-semibold tracking-[0.18em] text-ink-faint uppercase"
+                        >
+                            {{ checkedInGroup(group.entries) }}/{{
+                                group.entries.length
+                            }}
+                        </span>
+                    </div>
+
+                    <ul class="flex flex-col gap-1.5">
+                        <li v-for="entry in group.entries" :key="entry.key">
+                            <div class="flex items-stretch gap-1.5">
+                                <button
+                                    type="button"
+                                    :class="[
+                                        'flex flex-1 items-center gap-3 rounded-xl border px-3 py-3 text-left text-sm transition active:scale-[0.99]',
+                                        entryPhase(entry) === 'home'
+                                            ? 'border-transparent bg-block-sky/70 text-ink/75'
+                                            : entryPhase(entry) === 'shopping'
+                                              ? 'border-transparent bg-block-lime/80 text-ink/75'
+                                              : 'border-rule bg-cream text-ink hover:bg-block-cream',
+                                    ]"
+                                    @click="toggleEntry(entry)"
+                                >
+                                    <span
+                                        :class="[
+                                            'grid size-7 shrink-0 place-items-center rounded-full border-2 transition',
+                                            isEntryChecked(entry)
+                                                ? 'border-ink bg-ink text-cream'
+                                                : 'border-ink/30 bg-cream',
+                                        ]"
+                                    >
+                                        <Check
+                                            v-if="isEntryChecked(entry)"
+                                            class="size-4"
+                                        />
+                                    </span>
+                                    <span class="min-w-0 flex-1 leading-snug">
+                                        <span
+                                            :class="
+                                                isEntryChecked(entry) &&
+                                                'line-through'
+                                            "
+                                        >
+                                            {{ entry.name }}
+                                        </span>
+                                        <span
+                                            v-if="entry.recipeTitle"
+                                            class="mt-0.5 flex items-center gap-1 text-[11px] text-ink-faint"
+                                        >
+                                            <UtensilsCrossed class="size-3" />
+                                            <span class="line-clamp-1">{{
+                                                entry.recipeTitle
+                                            }}</span>
+                                        </span>
+                                        <span
+                                            v-else-if="entry.kind === 'extra'"
+                                            class="mt-0.5 flex items-center gap-1 text-[11px] text-ink-faint"
+                                        >
+                                            <Plus class="size-3" /> Extra
+                                        </span>
+                                    </span>
+                                    <span
+                                        :class="[
+                                            'shrink-0 font-semibold tabular-nums',
+                                            isEntryChecked(entry)
+                                                ? 'text-ink/65'
+                                                : 'text-ink-soft',
+                                        ]"
+                                    >
+                                        {{ entry.amount }}
+                                    </span>
+                                </button>
+                                <button
+                                    v-if="entry.kind === 'extra'"
+                                    type="button"
+                                    aria-label="Extra verwijderen"
+                                    class="grid w-10 shrink-0 place-items-center rounded-xl border border-rule text-ink-faint transition hover:border-warn/40 hover:text-warn"
+                                    @click="removeExtra(entry)"
+                                >
+                                    <Trash2 class="size-4" />
+                                </button>
+                            </div>
+                        </li>
+                    </ul>
+                </section>
+            </div>
+
+            <div v-else class="mt-5 flex flex-col gap-5">
                 <section
                     v-for="block in recipeBlocks"
                     :key="block.recipe.id"
@@ -334,10 +684,13 @@ defineOptions({
                                         type="button"
                                         :class="[
                                             'flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left text-sm transition active:scale-[0.99]',
-                                            checkPhase(ingredient) === 'home'
+                                            checkedIngredients.get(
+                                                ingredient.id,
+                                            ) === 'home'
                                                 ? 'border-transparent bg-block-sky/70 text-ink/75'
-                                                : checkPhase(ingredient) ===
-                                                    'shopping'
+                                                : checkedIngredients.get(
+                                                        ingredient.id,
+                                                    ) === 'shopping'
                                                   ? 'border-transparent bg-block-lime/80 text-ink/75'
                                                   : 'border-rule bg-cream text-ink hover:bg-block-cream',
                                         ]"
@@ -346,53 +699,59 @@ defineOptions({
                                         <span
                                             :class="[
                                                 'grid size-7 shrink-0 place-items-center rounded-full border-2 transition',
-                                                isChecked(ingredient)
+                                                checkedIngredients.has(
+                                                    ingredient.id,
+                                                )
                                                     ? 'border-ink bg-ink text-cream'
                                                     : 'border-ink/30 bg-cream',
                                             ]"
                                         >
                                             <Check
-                                                v-if="isChecked(ingredient)"
+                                                v-if="
+                                                    checkedIngredients.has(
+                                                        ingredient.id,
+                                                    )
+                                                "
                                                 class="size-4"
                                             />
                                         </span>
                                         <span
                                             :class="[
                                                 'flex-1 leading-snug',
-                                                isChecked(ingredient) &&
-                                                    'line-through',
+                                                checkedIngredients.has(
+                                                    ingredient.id,
+                                                ) && 'line-through',
                                             ]"
                                         >
                                             {{ ingredient.name }}
                                         </span>
                                         <Home
                                             v-if="
-                                                checkPhase(ingredient) ===
-                                                'home'
+                                                checkedIngredients.get(
+                                                    ingredient.id,
+                                                ) === 'home'
                                             "
                                             class="size-3.5 shrink-0 text-ink/55"
                                         />
                                         <ShoppingBasket
                                             v-else-if="
-                                                checkPhase(ingredient) ===
-                                                'shopping'
+                                                checkedIngredients.get(
+                                                    ingredient.id,
+                                                ) === 'shopping'
                                             "
                                             class="size-3.5 shrink-0 text-ink/55"
                                         />
                                         <span
                                             :class="[
                                                 'shrink-0 font-semibold tabular-nums',
-                                                isChecked(ingredient)
+                                                checkedIngredients.has(
+                                                    ingredient.id,
+                                                )
                                                     ? 'text-ink/65'
                                                     : 'text-ink-soft',
                                             ]"
                                         >
-                                            {{
-                                                formatQuantity(
-                                                    ingredient.quantity,
-                                                    ingredient.unit,
-                                                ) || ingredient.raw_text
-                                            }}
+                                            {{ ingredientAmount(ingredient) }}
                                         </span>
                                     </button>
                                 </li>
@@ -400,7 +759,146 @@ defineOptions({
                         </div>
                     </div>
                 </section>
+
+                <section
+                    v-if="extraEntries.length > 0"
+                    class="rounded-3xl bg-block-cream p-5 md:p-6"
+                >
+                    <div class="mb-4 flex items-baseline justify-between gap-3">
+                        <div class="min-w-0">
+                            <p
+                                class="text-[11px] font-semibold tracking-[0.2em] text-ink-faint uppercase"
+                            >
+                                Losse dingen
+                            </p>
+                            <h2 class="font-display text-xl leading-tight">
+                                Extra's
+                            </h2>
+                        </div>
+                        <span
+                            class="shrink-0 text-[11px] font-semibold tracking-[0.18em] text-ink-faint uppercase"
+                        >
+                            {{ checkedInGroup(extraEntries) }}/{{
+                                extraEntries.length
+                            }}
+                        </span>
+                    </div>
+
+                    <ul class="flex flex-col gap-1.5">
+                        <li v-for="entry in extraEntries" :key="entry.key">
+                            <div class="flex items-stretch gap-1.5">
+                                <button
+                                    type="button"
+                                    :class="[
+                                        'flex flex-1 items-center gap-3 rounded-xl border px-3 py-3 text-left text-sm transition active:scale-[0.99]',
+                                        entryPhase(entry) === 'home'
+                                            ? 'border-transparent bg-block-sky/70 text-ink/75'
+                                            : entryPhase(entry) === 'shopping'
+                                              ? 'border-transparent bg-block-lime/80 text-ink/75'
+                                              : 'border-rule bg-cream text-ink hover:bg-block-cream',
+                                    ]"
+                                    @click="toggleEntry(entry)"
+                                >
+                                    <span
+                                        :class="[
+                                            'grid size-7 shrink-0 place-items-center rounded-full border-2 transition',
+                                            isEntryChecked(entry)
+                                                ? 'border-ink bg-ink text-cream'
+                                                : 'border-ink/30 bg-cream',
+                                        ]"
+                                    >
+                                        <Check
+                                            v-if="isEntryChecked(entry)"
+                                            class="size-4"
+                                        />
+                                    </span>
+                                    <span
+                                        :class="[
+                                            'flex-1 leading-snug',
+                                            isEntryChecked(entry) &&
+                                                'line-through',
+                                        ]"
+                                    >
+                                        {{ entry.name }}
+                                    </span>
+                                    <span
+                                        :class="[
+                                            'shrink-0 font-semibold tabular-nums',
+                                            isEntryChecked(entry)
+                                                ? 'text-ink/65'
+                                                : 'text-ink-soft',
+                                        ]"
+                                    >
+                                        {{ entry.amount }}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Extra verwijderen"
+                                    class="grid w-10 shrink-0 place-items-center rounded-xl border border-rule text-ink-faint transition hover:border-warn/40 hover:text-warn"
+                                    @click="removeExtra(entry)"
+                                >
+                                    <Trash2 class="size-4" />
+                                </button>
+                            </div>
+                        </li>
+                    </ul>
+                </section>
             </div>
+
+            <section class="mt-5 rounded-3xl bg-cream-soft p-5 md:p-6">
+                <h2 class="font-display text-xl leading-tight">
+                    Nog iets meenemen?
+                </h2>
+                <p class="mt-1 text-sm leading-relaxed text-ink-soft">
+                    Zin in een toetje, of toch nog wc-papier nodig? Zet het
+                    erbij — het geldt alleen voor deze ronde.
+                </p>
+
+                <form
+                    class="mt-4 flex flex-col gap-2 sm:flex-row"
+                    @submit.prevent="addExtra"
+                >
+                    <input
+                        v-model="extrasForm.name"
+                        type="text"
+                        maxlength="120"
+                        placeholder="Bijv. tiramisu"
+                        class="flex-1 rounded-xl border border-rule bg-cream px-3 py-3 text-sm text-ink placeholder:text-ink-faint focus:border-ink/40 focus:outline-none"
+                    />
+                    <input
+                        v-model="extrasForm.quantity_text"
+                        type="text"
+                        maxlength="40"
+                        placeholder="1 bakje"
+                        class="rounded-xl border border-rule bg-cream px-3 py-3 text-sm text-ink placeholder:text-ink-faint focus:border-ink/40 focus:outline-none sm:w-32"
+                    />
+                    <button
+                        type="submit"
+                        :disabled="
+                            extrasForm.processing ||
+                            extrasForm.name.trim() === ''
+                        "
+                        class="inline-flex items-center justify-center gap-1.5 rounded-xl bg-ink px-4 py-3 text-sm font-semibold text-cream transition hover:bg-[#3A2C24] active:scale-[0.98] disabled:opacity-40"
+                    >
+                        <LoaderCircle
+                            v-if="extrasForm.processing"
+                            class="size-4 animate-spin"
+                        />
+                        <Plus v-else class="size-4" />
+                        Toevoegen
+                    </button>
+                </form>
+                <p v-if="extrasForm.errors.name" class="mt-2 text-xs text-warn">
+                    {{ extrasForm.errors.name }}
+                </p>
+                <p
+                    v-else-if="extrasForm.errors.quantity_text"
+                    class="mt-2 text-xs text-warn"
+                >
+                    {{ extrasForm.errors.quantity_text }}
+                </p>
+            </section>
 
             <p
                 v-if="

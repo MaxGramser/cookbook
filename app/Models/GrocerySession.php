@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Fillable(['recipe_id', 'shortlist_id', 'user_id', 'phase', 'started_at', 'completed_at'])]
 class GrocerySession extends Model
@@ -55,6 +56,14 @@ class GrocerySession extends Model
             'grocery_session_id',
             'recipe_ingredient_id',
         )->withPivot('checked_at', 'checked_in_phase');
+    }
+
+    /**
+     * One-off extras added to this trip's list, outside of any recipe.
+     */
+    public function items(): HasMany
+    {
+        return $this->hasMany(GrocerySessionItem::class)->orderBy('position')->orderBy('id');
     }
 
     public function isCompleted(): bool

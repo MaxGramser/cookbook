@@ -2,15 +2,20 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\GrocerySessions\AddGrocerySessionItem;
 use App\Actions\GrocerySessions\CompleteGrocerySession;
+use App\Actions\GrocerySessions\SortGrocerySessionByAisle;
 use App\Actions\GrocerySessions\StartGrocerySession;
 use App\Actions\GrocerySessions\StartShortlistGrocerySession;
 use App\Actions\GrocerySessions\ToggleGrocerySessionIngredient;
+use App\Actions\GrocerySessions\ToggleGrocerySessionItem;
 use App\Actions\GrocerySessions\UpdateGrocerySessionPhase;
 use App\Models\GrocerySession;
+use App\Models\GrocerySessionItem;
 use App\Models\Recipe;
 use App\Models\RecipeIngredient;
 use App\Models\Shortlist;
+use App\Support\Groceries\StoreAisle;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -46,6 +51,7 @@ class GrocerySessionController extends Controller
                     $q->with('ingredients');
                 },
                 'checkedIngredients:id',
+                'items',
             ]);
 
             $recipes = $session->shortlist->recipes->map(fn (Recipe $r) => [
@@ -59,6 +65,7 @@ class GrocerySessionController extends Controller
             $session->load([
                 'recipe.ingredients',
                 'checkedIngredients:id',
+                'items',
             ]);
 
             $recipes = collect([
@@ -95,11 +102,37 @@ class GrocerySessionController extends Controller
                     ],
                 'recipes' => $recipes,
                 'checks' => $checks,
+                'items' => $session->items->map(fn (GrocerySessionItem $item) => [
+                    'id' => $item->id,
+                    'name' => $item->name,
+                    'quantity_text' => $item->quantity_text,
+                    'store_aisle' => $item->store_aisle?->value,
+                    'checked' => $item->isChecked(),
+                    'phase' => $item->checked_in_phase,
+                ])->values(),
+                'is_sorted_by_aisle' => $this->isSortedByAisle($session, $recipes),
             ],
+            'storeAisles' => StoreAisle::toArray(),
         ]);
     }
 
-    public function phase(Request $request, GrocerySession $session, UpdateGrocerySessionPhase $action): RedirectResponse
+    /**
+     * Whether every entry on the list already knows its supermarket aisle —
+     * only then can the frontend offer the store-route view.
+     */
+    private function isSortedByAisle(GrocerySession $session, mixed $recipes): bool
+    {
+        $unsortedIngredients = $recipes
+            ->flatMap(fn (array $recipe) => $recipe['ingredients'])
+            ->contains(fn (RecipeIngredient $ingredient) => $ingredient->store_aisle === null);
+
+        $unsortedItems = $session->items
+            ->contains(fn (GrocerySessionItem $item) => $item->store_aisle === null);
+
+        return ! $unsortedIngredients && ! $unsortedItems;
+    }
+
+    public function phase(Request $request, GrocerySession $session, UpdateGrocerySessionPhase $action, SortGrocerySessionByAisle $sorter): RedirectResponse
     {
         $this->authorizeOwner($request, $session);
 
@@ -108,6 +141,61 @@ class GrocerySessionController extends Controller
         ]);
 
         $action->handle($session, $data['phase']);
+
+        if ($session->isShopping()) {
+            $sorter->handleQuietly($session);
+        }
+
+        return back();
+    }
+
+    /**
+     * Re-run the aisle classifier on demand, for a list that failed to sort
+     * earlier or that the user wants regrouped.
+     */
+    public function sort(Request $request, GrocerySession $session, SortGrocerySessionByAisle $sorter): RedirectResponse
+    {
+        $this->authorizeOwner($request, $session);
+
+        $sorter->handleQuietly($session);
+
+        return back();
+    }
+
+    public function storeItem(Request $request, GrocerySession $session, AddGrocerySessionItem $action): RedirectResponse
+    {
+        $this->authorizeOwner($request, $session);
+
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'quantity_text' => ['nullable', 'string', 'max:40'],
+        ]);
+
+        $action->handle($session, $data['name'], $data['quantity_text'] ?? null);
+
+        return back();
+    }
+
+    public function toggleItem(Request $request, GrocerySession $session, GrocerySessionItem $item, ToggleGrocerySessionItem $action): RedirectResponse
+    {
+        $this->authorizeOwner($request, $session);
+        abort_if((int) $item->grocery_session_id !== (int) $session->id, 404);
+
+        $data = $request->validate([
+            'checked' => ['required', 'boolean'],
+        ]);
+
+        $action->handle($session, $item, (bool) $data['checked']);
+
+        return back();
+    }
+
+    public function destroyItem(Request $request, GrocerySession $session, GrocerySessionItem $item): RedirectResponse
+    {
+        $this->authorizeOwner($request, $session);
+        abort_if((int) $item->grocery_session_id !== (int) $session->id, 404);
+
+        $item->delete();
 
         return back();
     }

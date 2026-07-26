@@ -56,6 +56,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('grocery/{session}/complete', [GrocerySessionController::class, 'complete'])->name('grocery.complete');
     Route::delete('grocery/{session}', [GrocerySessionController::class, 'destroy'])->name('grocery.destroy');
     Route::post('grocery/{session}/ingredients/{ingredient}', [GrocerySessionController::class, 'toggleIngredient'])->name('grocery.ingredient.toggle');
+    Route::post('grocery/{session}/sort', [GrocerySessionController::class, 'sort'])->name('grocery.sort');
+    Route::post('grocery/{session}/items', [GrocerySessionController::class, 'storeItem'])->name('grocery.item.store');
+    Route::post('grocery/{session}/items/{item}', [GrocerySessionController::class, 'toggleItem'])->name('grocery.item.toggle');
+    Route::delete('grocery/{session}/items/{item}', [GrocerySessionController::class, 'destroyItem'])->name('grocery.item.destroy');
 
     Route::post('shortlists', [ShortlistController::class, 'store'])->name('shortlists.store');
     Route::get('shortlists/{shortlist}', [ShortlistController::class, 'show'])->name('shortlists.show');

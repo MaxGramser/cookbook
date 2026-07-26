@@ -9,6 +9,13 @@ export type RecipeIngredient = {
     quantity: number | null;
     unit: Unit;
     raw_text: string | null;
+    store_aisle: string | null;
+};
+
+/** A supermarket department, in the order you walk past it in the store. */
+export type StoreAisle = {
+    slug: string;
+    label: string;
 };
 
 export type RecipeStep = {
@@ -134,6 +141,16 @@ export type GrocerySessionRecipe = {
     ingredients: RecipeIngredient[];
 };
 
+/** A one-off extra the user threw on the list for this trip only. */
+export type GrocerySessionItem = {
+    id: number;
+    name: string;
+    quantity_text: string | null;
+    store_aisle: string | null;
+    checked: boolean;
+    phase: 'home' | 'shopping' | null;
+};
+
 export type GrocerySessionDetail = {
     id: number;
     phase: 'home' | 'shopping';
@@ -143,6 +160,8 @@ export type GrocerySessionDetail = {
     subject: { id: number; title: string };
     recipes: GrocerySessionRecipe[];
     checks: { id: number; phase: 'home' | 'shopping' }[];
+    items: GrocerySessionItem[];
+    is_sorted_by_aisle: boolean;
 };
 
 export type ShortlistSidebarItem = {
