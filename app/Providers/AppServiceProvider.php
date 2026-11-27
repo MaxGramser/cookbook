@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
+use Laravel\Passport\Passport;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -24,6 +25,20 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureDefaults();
+        $this->configureOAuth();
+    }
+
+    /**
+     * OAuth for the MCP server (routes/ai.php): Claude registers itself as a
+     * client and the user approves it on this page while signed in.
+     */
+    protected function configureOAuth(): void
+    {
+        Passport::tokensCan([
+            'mcp:use' => 'Je kookboek gebruiken: recepten zoeken, lezen, toevoegen en aanpassen.',
+        ]);
+
+        Passport::authorizationView(fn (array $parameters) => view('mcp.authorize', $parameters));
     }
 
     /**

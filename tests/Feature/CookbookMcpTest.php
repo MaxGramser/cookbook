@@ -9,6 +9,8 @@ use App\Mcp\Tools\UpdateRecipe;
 use App\Models\Recipe;
 use App\Models\Tag;
 use App\Models\User;
+use Illuminate\Support\Str;
+use Laravel\Passport\Passport;
 
 function bapaoArguments(array $overrides = []): array
 {
@@ -37,6 +39,15 @@ function bapaoArguments(array $overrides = []): array
 }
 
 beforeEach(function () {
+    $keys = sys_get_temp_dir().'/cookbook-passport-test-keys';
+    if (! is_dir($keys)) {
+        mkdir($keys);
+    }
+    Passport::loadKeysFrom($keys);
+    if (! file_exists($keys.'/oauth-private.key')) {
+        $this->artisan('passport:keys', ['--force' => true])->assertSuccessful();
+    }
+
     $this->user = User::factory()->create();
     Tag::factory()->system()->group(Tag::GROUP_ATTRIBUTE)->create(['slug' => 'vegan', 'name' => 'Vegan']);
     Tag::factory()->system()->group(Tag::GROUP_MEAL_TYPE)->create(['slug' => 'main', 'name' => 'Hoofdgerecht']);
@@ -168,8 +179,9 @@ test('list-tags shows system tags and the user\'s own, not someone else\'s', fun
         ->assertDontSee('buren');
 });
 
-test('the MCP route needs a token with the mcp ability', function () {
-    $initialize = [
+function mcpInitialize(): array
+{
+    return [
         'jsonrpc' => '2.0',
         'id' => 1,
         'method' => 'initialize',
@@ -179,22 +191,90 @@ test('the MCP route needs a token with the mcp ability', function () {
             'clientInfo' => ['name' => 'test', 'version' => '1'],
         ],
     ];
+}
 
-    $this->postJson('/mcp/cookbook', $initialize)->assertUnauthorized();
+test('without a token the MCP route answers 401 and points to its OAuth metadata', function () {
+    $this->postJson('/mcp/cookbook', mcpInitialize())
+        ->assertUnauthorized()
+        ->assertHeader('WWW-Authenticate', 'Bearer realm="mcp", resource_metadata="'.url('/.well-known/oauth-protected-resource/mcp/cookbook').'"');
 
-    $other = $this->user->createToken('other', ['something-else'])->plainTextToken;
-    $this->withToken($other)->postJson('/mcp/cookbook', $initialize)->assertForbidden();
+    $this->getJson('/.well-known/oauth-protected-resource/mcp/cookbook')
+        ->assertOk()
+        ->assertJsonPath('resource', url('/mcp/cookbook'))
+        ->assertJsonPath('scopes_supported', ['mcp:use']);
 
-    $this->artisan('cookbook:mcp-token', ['user' => $this->user->email])->assertSuccessful();
-    expect($this->user->tokens()->where('name', 'Claude')->sole()->abilities)->toBe(['mcp']);
+    $this->getJson('/.well-known/oauth-authorization-server')
+        ->assertOk()
+        ->assertJsonPath('authorization_endpoint', url('/oauth/authorize'))
+        ->assertJsonPath('token_endpoint', url('/oauth/token'))
+        ->assertJsonPath('registration_endpoint', url('/oauth/register'));
+});
 
-    $token = $this->user->createToken('Claude', ['mcp'])->plainTextToken;
+test('only Claude and local clients may register', function () {
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Claude',
+        'redirect_uris' => ['https://claude.ai/api/mcp/auth_callback'],
+    ])->assertCreated()->assertJsonStructure(['client_id']);
+
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Claude Code',
+        'redirect_uris' => ['http://localhost:51234/callback'],
+    ])->assertCreated();
+
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Somebody',
+        'redirect_uris' => ['https://evil.example/callback'],
+    ])->assertStatus(400)->assertJsonPath('error', 'invalid_redirect_uri');
+});
+
+test('Claude connects through OAuth and then uses the tools as the user who approved it', function () {
+    $redirect = 'https://claude.ai/api/mcp/auth_callback';
+    $clientId = $this->postJson('/oauth/register', [
+        'client_name' => 'Claude',
+        'redirect_uris' => [$redirect],
+    ])->assertCreated()->json('client_id');
+
+    $verifier = Str::random(64);
+    $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+    $query = http_build_query([
+        'client_id' => $clientId,
+        'redirect_uri' => $redirect,
+        'response_type' => 'code',
+        'scope' => 'mcp:use',
+        'state' => 'abc',
+        'code_challenge' => $challenge,
+        'code_challenge_method' => 'S256',
+    ]);
+
+    $this->get('/oauth/authorize?'.$query)->assertRedirect(route('login'));
+
+    $page = $this->actingAs($this->user)->get('/oauth/authorize?'.$query)
+        ->assertOk()
+        ->assertSee('Claude toegang geven')
+        ->assertSee($this->user->email);
+    preg_match('/name="auth_token" value="([^"]+)"/', $page->getContent(), $match);
+
+    $approved = $this->post('/oauth/authorize', [
+        'state' => 'abc',
+        'client_id' => $clientId,
+        'auth_token' => $match[1],
+    ])->assertRedirect();
+    parse_str(parse_url($approved->headers->get('Location'), PHP_URL_QUERY), $callback);
+    expect($callback['state'])->toBe('abc');
+
+    $token = $this->postJson('/oauth/token', [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientId,
+        'redirect_uri' => $redirect,
+        'code_verifier' => $verifier,
+        'code' => $callback['code'],
+    ])->assertOk()->json('access_token');
+
     $this->app['auth']->forgetGuards();
-    $this->withToken($token)->postJson('/mcp/cookbook', $initialize)
+    $this->withToken($token)->postJson('/mcp/cookbook', mcpInitialize())
         ->assertOk()
         ->assertJsonPath('result.serverInfo.name', 'Cookbook');
 
-    $this->app['auth']->forgetGuards();
     $this->withToken($token)->postJson('/mcp/cookbook', [
         'jsonrpc' => '2.0',
         'id' => 2,
@@ -203,7 +283,10 @@ test('the MCP route needs a token with the mcp ability', function () {
     ])->assertOk()->assertJsonPath('result.isError', false);
 
     expect($this->user->recipes()->sole()->title)->toBe('Vegan bapao');
+});
 
-    $this->artisan('cookbook:mcp-token', ['user' => $this->user->email, '--revoke' => true])->assertSuccessful();
-    expect($this->user->tokens()->where('name', 'Claude')->count())->toBe(0);
+test('a token without the mcp:use scope is refused', function () {
+    Passport::actingAs($this->user, [], 'api');
+
+    $this->postJson('/mcp/cookbook', mcpInitialize())->assertForbidden();
 });
