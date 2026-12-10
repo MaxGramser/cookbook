@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\Http\SafeFetcher;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -47,4 +48,17 @@ expect()->extend('toBeOne', function () {
 function something()
 {
     // ..
+}
+
+/**
+ * Keep outbound fetches off real DNS: every host resolves to a public
+ * address, except the hosts given here.
+ *
+ * @param  array<string, list<string>>  $hosts
+ */
+function fakeDns(array $hosts = []): void
+{
+    app()->bind(SafeFetcher::class, fn () => new SafeFetcher(
+        fn (string $host): array => $hosts[$host] ?? ['93.184.216.34'],
+    ));
 }

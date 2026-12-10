@@ -146,3 +146,88 @@ test('writes to a custom directory', function () {
     expect($path)->toStartWith('avatars/');
     expect($path)->toEndWith('.webp');
 });
+
+test('processBytes accepts the four formats a download may be', function (string $format) {
+    $path = (new ImageProcessor)->processBytes(makeImageBlob($format));
+
+    expect($path)->toEndWith('.webp');
+
+    $im = new Imagick;
+    $im->readImageBlob(Storage::disk('public')->get($path));
+    expect(strtolower($im->getImageFormat()))->toBe('webp');
+    $im->clear();
+})->with(['jpeg', 'png', 'webp', 'gif']);
+
+test('processBytes keeps the first frame of an animated GIF', function () {
+    $gif = new Imagick;
+    foreach (['red', 'blue', 'green'] as $color) {
+        $gif->newImage(60, 40, $color);
+        $gif->setImageFormat('gif');
+    }
+    $blob = $gif->getImagesBlob();
+    $gif->clear();
+
+    $path = (new ImageProcessor)->processBytes($blob);
+
+    $im = new Imagick;
+    $im->readImageBlob(Storage::disk('public')->get($path));
+    expect($im->getNumberImages())->toBe(1);
+    expect($im->getImageWidth())->toBe(60);
+    $im->clear();
+});
+
+test('processBytes refuses everything that is not a JPEG, PNG, WebP or GIF by its first bytes', function (string $bytes) {
+    $path = (new ImageProcessor)->processBytes($bytes);
+
+    expect($path)->toBeNull();
+    expect(Storage::disk('public')->allFiles())->toBeEmpty();
+})->with([
+    'MVG that draws a local file' => "push graphic-context\nviewbox 0 0 640 480\nimage over 0,0 0,0 'text:/etc/passwd'\npop graphic-context\n",
+    'MVG that fetches a URL' => "push graphic-context\nviewbox 0 0 640 480\nfill 'url(https://example.com/x.jpg)'\npop graphic-context\n",
+    'SVG' => '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>',
+    'SVG that embeds a local file' => '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200"><image xlink:href="text:/etc/passwd" width="200" height="200"/></svg>',
+    'MSL script' => '<?xml version="1.0" encoding="UTF-8"?><image><read filename="text:/etc/passwd"/></image>',
+    'PostScript' => "%!PS-Adobe-3.0\n/Helvetica findfont 12 scalefont setfont\nshowpage\n",
+    'PDF' => "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n",
+    'plain text' => "root:x:0:0:root:/root:/bin/bash\n",
+    'a path with a decoder prefix' => 'text:/etc/passwd',
+    'HTML' => '<html><body><img src="x"></body></html>',
+]);
+
+test('processBytes refuses phone formats, which only an upload may be', function () {
+    $heic = file_get_contents(__DIR__.'/../Fixtures/iphone-sample.heic');
+
+    expect((new ImageProcessor)->processBytes($heic))->toBeNull();
+    expect((new ImageProcessor)->processBytes(makeImageBlob('tiff')))->toBeNull();
+    expect((new ImageProcessor)->processBytes(makeImageBlob('bmp')))->toBeNull();
+});
+
+test('bytes are read with the decoder of their real type only', function () {
+    // Starts like a GIF, so it is handed to the GIF decoder and to no other,
+    // whatever the rest of the file pretends to be.
+    $path = (new ImageProcessor)->processBytes('GIF89a'.'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>');
+
+    expect($path)->toBeNull();
+    expect(Storage::disk('public')->allFiles())->toBeEmpty();
+});
+
+test('an upload that is not an image is refused whatever its name says', function (string $bytes) {
+    $file = UploadedFile::fake()->createWithContent('photo.jpg', $bytes);
+
+    expect(fn () => (new ImageProcessor)->processUpload($file))
+        ->toThrow(RuntimeException::class, 'Onbekend of beschadigd afbeeldingsformaat.');
+    expect(Storage::disk('public')->allFiles())->toBeEmpty();
+})->with([
+    'SVG' => '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>',
+    'MVG' => "push graphic-context\nviewbox 0 0 640 480\nimage over 0,0 0,0 'text:/etc/passwd'\npop graphic-context\n",
+    'plain text' => "root:x:0:0:root:/root:/bin/bash\n",
+]);
+
+test('uploads still accept TIFF and BMP', function (string $format) {
+    $file = UploadedFile::fake()->createWithContent('photo.'.$format, makeImageBlob($format));
+
+    $path = (new ImageProcessor)->processUpload($file);
+
+    expect($path)->toEndWith('.webp');
+    Storage::disk('public')->assertExists($path);
+})->with(['tiff', 'bmp']);

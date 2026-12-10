@@ -11,11 +11,8 @@ use App\Http\Controllers\RecipeImportController;
 use App\Http\Controllers\ShortlistController;
 use App\Http\Controllers\TagController;
 use Illuminate\Support\Facades\Route;
-use Laravel\Fortify\Features;
 
-Route::inertia('/', 'Welcome', [
-    'canRegister' => Features::enabled(Features::registration()),
-])->name('home');
+Route::inertia('/', 'Welcome')->name('home');
 
 Route::post('dev/login', DeveloperLoginController::class)->name('dev.login');
 
@@ -37,8 +34,12 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('recipes/{recipe}/star', [RecipeController::class, 'toggleStar'])->name('recipes.star');
     Route::post('recipes/{recipe}/share', [RecipeController::class, 'share'])->name('recipes.share');
     Route::delete('recipes/{recipe}/share', [RecipeController::class, 'unshare'])->name('recipes.unshare');
-    Route::post('recipes/import', [RecipeImportController::class, 'store'])->name('recipes.import');
-    Route::post('recipes/import/text', [RecipeImportController::class, 'storeFromText'])->name('recipes.import.text');
+    Route::post('recipes/import', [RecipeImportController::class, 'store'])
+        ->middleware('throttle:recipe-import')
+        ->name('recipes.import');
+    Route::post('recipes/import/text', [RecipeImportController::class, 'storeFromText'])
+        ->middleware('throttle:recipe-import')
+        ->name('recipes.import.text');
 
     Route::post('recipes/{recipe}/cook', [CookSessionController::class, 'store'])->name('cook.start');
     Route::get('cook/{session}', [CookSessionController::class, 'show'])->name('cook.show');

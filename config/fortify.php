@@ -144,7 +144,7 @@ return [
     */
 
     'features' => [
-        Features::registration(),
+        // Registration is closed on purpose: only existing accounts can sign in.
         Features::resetPasswords(),
         Features::emailVerification(),
         Features::twoFactorAuthentication([

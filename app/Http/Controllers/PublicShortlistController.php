@@ -145,7 +145,7 @@ class PublicShortlistController extends Controller
 
             $request->session()->put(PublicRecipeController::PENDING_SESSION_KEY, $recipeShare->token);
 
-            return redirect()->route('register');
+            return redirect()->route('login');
         }
 
         $copy = $duplicate->handle($recipe, $user);

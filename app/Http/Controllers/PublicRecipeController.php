@@ -63,7 +63,7 @@ class PublicRecipeController extends Controller
         if ($user === null) {
             $request->session()->put(self::PENDING_SESSION_KEY, $share->token);
 
-            return redirect()->route('register');
+            return redirect()->route('login');
         }
 
         $request->session()->forget(self::PENDING_SESSION_KEY);

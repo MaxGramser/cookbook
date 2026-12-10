@@ -13,14 +13,7 @@ import {
     Timer,
 } from 'lucide-vue-next';
 import ActiveCookSessionPill from '@/components/ActiveCookSessionPill.vue';
-import { dashboard, login, register } from '@/routes';
-
-withDefaults(
-    defineProps<{
-        canRegister: boolean;
-    }>(),
-    { canRegister: true },
-);
+import { dashboard, login } from '@/routes';
 
 type ShowcaseRecipe = {
     title: string;
@@ -159,13 +152,6 @@ const blockClass: Record<ShowcaseRecipe['block'], string> = {
                         >
                             Inloggen
                         </Link>
-                        <Link
-                            v-if="canRegister"
-                            :href="register()"
-                            class="rounded-full bg-ink px-4 py-2 font-medium text-cream transition active:scale-[0.98] hover:bg-[#3a2c24]"
-                        >
-                            Begin
-                        </Link>
                     </template>
                 </div>
             </div>
@@ -204,14 +190,6 @@ const blockClass: Record<ShowcaseRecipe['block'], string> = {
                                 <ArrowRight class="size-4 transition group-hover:translate-x-0.5" />
                             </Link>
                             <template v-else>
-                                <Link
-                                    v-if="canRegister"
-                                    :href="register()"
-                                    class="group inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-cream transition active:scale-[0.98] hover:bg-[#3a2c24]"
-                                >
-                                    Maak je CookBook
-                                    <ArrowRight class="size-4 transition group-hover:translate-x-0.5" />
-                                </Link>
                                 <Link
                                     :href="login()"
                                     class="inline-flex items-center gap-2 rounded-full border border-ink/25 px-5 py-2.5 text-sm font-medium transition hover:bg-ink/5"
@@ -453,14 +431,6 @@ const blockClass: Record<ShowcaseRecipe['block'], string> = {
                             <ArrowRight class="size-4" />
                         </Link>
                         <template v-else>
-                            <Link
-                                v-if="canRegister"
-                                :href="register()"
-                                class="inline-flex items-center gap-2 rounded-full bg-brand px-6 py-3 text-base font-medium text-ink transition active:scale-[0.98] hover:bg-[#d35a31]"
-                            >
-                                Maak een gratis account
-                                <ArrowRight class="size-4" />
-                            </Link>
                             <Link
                                 :href="login()"
                                 class="text-sm text-cream/70 transition hover:text-cream"

@@ -11,6 +11,10 @@ use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
 
+beforeEach(function () {
+    fakeDns();
+});
+
 test('importing a recipe URL stores a metric recipe and downloads its image', function () {
     Storage::fake('public');
 
@@ -303,4 +307,196 @@ test('import fails gracefully when URL returns error', function () {
 
     $response->assertSessionHasErrors('url');
     expect(Recipe::count())->toBe(0);
+});
+
+test('import refuses URLs that point inside the server or its network', function (string $url) {
+    Http::fake();
+    RecipeExtractor::fake()->preventStrayPrompts();
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+
+    $this->actingAs($user)
+        ->post('/recipes/import', ['url' => $url])
+        ->assertSessionHasErrors(['url' => 'Deze URL kan niet worden opgehaald.']);
+
+    Http::assertNothingSent();
+    expect(Recipe::count())->toBe(0);
+})->with([
+    'loopback' => 'http://127.0.0.1/',
+    'loopback service port' => 'http://127.0.0.1:6379/',
+    'cloud metadata' => 'http://169.254.169.254/latest/meta-data/',
+    'private network' => 'http://10.0.0.5/admin',
+    'IPv6 loopback' => 'http://[::1]/',
+    'credentials in the URL' => 'https://user:secret@example.com/recipe',
+]);
+
+test('import refuses a host that resolves to a private address', function () {
+    fakeDns(['intranet.example.com' => ['192.168.1.20']]);
+    Http::fake();
+    RecipeExtractor::fake()->preventStrayPrompts();
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+
+    $this->actingAs($user)
+        ->post('/recipes/import', ['url' => 'https://intranet.example.com/recipe'])
+        ->assertSessionHasErrors('url');
+
+    Http::assertNothingSent();
+    expect(Recipe::count())->toBe(0);
+});
+
+test('import refuses a page that redirects to an internal address', function () {
+    Http::fake([
+        'example.com/recipe' => Http::response('', 302, ['Location' => 'http://169.254.169.254/latest/meta-data/']),
+        '*' => Http::response('<html><body>secret</body></html>'),
+    ]);
+    RecipeExtractor::fake()->preventStrayPrompts();
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+
+    $this->actingAs($user)
+        ->post('/recipes/import', ['url' => 'https://example.com/recipe'])
+        ->assertSessionHasErrors('url');
+
+    Http::assertSentCount(1);
+    expect(Recipe::count())->toBe(0);
+});
+
+test('import still follows an ordinary redirect', function () {
+    Storage::fake('public');
+    Http::fake([
+        'http://example.com/r' => Http::response('', 301, ['Location' => 'https://www.example.com/r/']),
+        'https://www.example.com/r/' => Http::response('<html><body>doc</body></html>'),
+    ]);
+    RecipeExtractor::fake([
+        [
+            'title' => 'Redirected',
+            'servings' => 2,
+            'ingredients' => [['quantity_text' => '1', 'unit_text' => 'g', 'name' => 'zout']],
+            'steps' => [['body' => 'Roer.']],
+        ],
+    ]);
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+    $this->actingAs($user)->post('/recipes/import', ['url' => 'http://example.com/r'])->assertRedirect();
+
+    expect(Recipe::firstWhere('source_url', 'http://example.com/r')?->title)->toBe('Redirected');
+});
+
+test('import skips an image that lives on an internal address but keeps the recipe', function (string $imageUrl) {
+    Storage::fake('public');
+    fakeDns(['intranet.example.com' => ['10.0.0.5']]);
+
+    $im = new Imagick;
+    $im->newImage(50, 50, 'red');
+    $im->setImageFormat('jpeg');
+    $jpegBlob = $im->getImageBlob();
+    $im->clear();
+
+    Http::fake([
+        'example.com/recipe' => Http::response('<html><body>doc</body></html>'),
+        '*' => Http::response($jpegBlob, 200, ['Content-Type' => 'image/jpeg']),
+    ]);
+    RecipeExtractor::fake([
+        [
+            'title' => 'No picture',
+            'servings' => 2,
+            'image_url' => $imageUrl,
+            'ingredients' => [['quantity_text' => '1', 'unit_text' => 'g', 'name' => 'zout']],
+            'steps' => [['body' => 'Roer.']],
+        ],
+    ]);
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+    $this->actingAs($user)->post('/recipes/import', ['url' => 'https://example.com/recipe'])->assertRedirect();
+
+    $recipe = Recipe::firstWhere('title', 'No picture');
+    expect($recipe)->not->toBeNull();
+    expect($recipe->image_path)->toBeNull();
+    expect(Storage::disk('public')->allFiles())->toBeEmpty();
+    Http::assertSentCount(1);
+})->with([
+    'loopback' => 'http://127.0.0.1/secret.jpg',
+    'cloud metadata' => 'http://169.254.169.254/latest/meta-data/',
+    'host that resolves privately' => 'https://intranet.example.com/p.jpg',
+    'local file' => 'file:///etc/passwd',
+]);
+
+test('import throws away a downloaded "image" that is not a JPEG, PNG, WebP or GIF', function (string $payload) {
+    Storage::fake('public');
+    Http::fake([
+        'example.com/recipe' => Http::response('<html><body>doc</body></html>'),
+        // The server claims it is a JPEG; only the bytes count.
+        'example.com/p.jpg' => Http::response($payload, 200, ['Content-Type' => 'image/jpeg']),
+    ]);
+    RecipeExtractor::fake([
+        [
+            'title' => 'Crafted image',
+            'servings' => 2,
+            'image_url' => 'https://example.com/p.jpg',
+            'ingredients' => [['quantity_text' => '1', 'unit_text' => 'g', 'name' => 'zout']],
+            'steps' => [['body' => 'Roer.']],
+        ],
+    ]);
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+    $this->actingAs($user)->post('/recipes/import', ['url' => 'https://example.com/recipe'])->assertRedirect();
+
+    $recipe = Recipe::firstWhere('title', 'Crafted image');
+    expect($recipe)->not->toBeNull();
+    expect($recipe->image_path)->toBeNull();
+    expect(Storage::disk('public')->allFiles())->toBeEmpty();
+})->with([
+    'MVG that draws a local file' => "push graphic-context\nviewbox 0 0 640 480\nimage over 0,0 0,0 'text:/etc/passwd'\npop graphic-context\n",
+    'SVG that embeds a local file' => '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200"><image xlink:href="text:/etc/passwd" width="200" height="200"/></svg>',
+    'MSL script' => '<?xml version="1.0" encoding="UTF-8"?><image><read filename="text:/etc/passwd"/></image>',
+    'plain text' => 'just some text, not an image',
+]);
+
+test('imports are limited per account, far above normal use', function () {
+    Http::fake(['*' => Http::response('nope', 404)]);
+    RecipeExtractor::fake();
+
+    $user = User::factory()->create(['email_verified_at' => now()]);
+    $other = User::factory()->create(['email_verified_at' => now()]);
+
+    foreach (range(1, 10) as $attempt) {
+        $this->actingAs($user)
+            ->post('/recipes/import', ['url' => 'https://example.com/missing'])
+            ->assertSessionHasErrors(['url' => 'URL gaf status 404.']);
+    }
+
+    Http::assertSentCount(10);
+
+    $this->actingAs($user)
+        ->from('/dashboard')
+        ->post('/recipes/import', ['url' => 'https://example.com/missing'])
+        ->assertRedirect('/dashboard')
+        ->assertSessionHasErrors(['url' => 'Je importeert te veel recepten achter elkaar. Probeer het later opnieuw.']);
+
+    // The text import is a paid call as well and shares the limit.
+    $this->actingAs($user)
+        ->from('/dashboard')
+        ->post('/recipes/import/text', ['text' => str_repeat('Genoeg tekst voor een recept. ', 5)])
+        ->assertRedirect('/dashboard')
+        ->assertSessionHasErrors('text');
+
+    Http::assertSentCount(10);
+    expect(Recipe::count())->toBe(0);
+
+    // Another account is not affected.
+    $this->actingAs($other)
+        ->post('/recipes/import', ['url' => 'https://example.com/missing'])
+        ->assertSessionHasErrors(['url' => 'URL gaf status 404.']);
+
+    Http::assertSentCount(11);
+
+    // And the first account can import again a minute later.
+    $this->travel(61)->seconds();
+
+    $this->actingAs($user)
+        ->post('/recipes/import', ['url' => 'https://example.com/missing'])
+        ->assertSessionHasErrors(['url' => 'URL gaf status 404.']);
+
+    Http::assertSentCount(12);
 });

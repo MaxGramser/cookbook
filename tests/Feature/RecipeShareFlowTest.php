@@ -223,7 +223,7 @@ test('an authenticated user can copy a shared recipe into their own cookbook', f
     Storage::disk('public')->assertExists($copy->image_path);
 });
 
-test('a guest who clicks copy is sent to register and the token is stored in the session', function () {
+test('a guest who clicks copy is sent to log in and the token is stored in the session', function () {
     $owner = User::factory()->create(['email_verified_at' => now()]);
     $recipe = Recipe::factory()->for($owner)->create();
     RecipeShare::create([
@@ -233,8 +233,18 @@ test('a guest who clicks copy is sent to register and the token is stored in the
     ]);
 
     $this->post('/share/recipe/pending-token/copy')
-        ->assertRedirect('/register')
+        ->assertRedirect('/login')
         ->assertSessionHas(PublicRecipeController::PENDING_SESSION_KEY, 'pending-token');
+});
+
+test('logging in with a pending copy continues to the claim route', function () {
+    $user = User::factory()->create(['email_verified_at' => now()]);
+
+    $this->withSession([PublicRecipeController::PENDING_SESSION_KEY => 'pending-token'])
+        ->post('/login', ['email' => $user->email, 'password' => 'password'])
+        ->assertRedirect('/share/recipe/claim/pending');
+
+    $this->assertAuthenticatedAs($user);
 });
 
 test('the claim route completes a pending copy after the user authenticates', function () {
@@ -352,7 +362,7 @@ test('copying a recipe from a shared shortlist works for an authenticated user',
     $response->assertRedirect("/recipes/{$copy->id}");
 });
 
-test('copying a recipe from a shared shortlist as a guest creates a transient share and redirects to register', function () {
+test('copying a recipe from a shared shortlist as a guest creates a transient share and redirects to log in', function () {
     $owner = User::factory()->create(['email_verified_at' => now()]);
     $shortlist = Shortlist::factory()->for($owner)->create();
     $recipe = Recipe::factory()->for($owner)->create();
@@ -366,7 +376,7 @@ test('copying a recipe from a shared shortlist as a guest creates a transient sh
 
     $response = $this->post("/share/sl-guest-token/recipes/{$recipe->id}/copy");
 
-    $response->assertRedirect('/register');
+    $response->assertRedirect('/login');
 
     $token = session(PublicRecipeController::PENDING_SESSION_KEY);
     expect($token)->toBeString();
